@@ -1,0 +1,249 @@
+name: build
+
+on:
+  workflow_dispatch:
+  repository_dispatch:
+  push:
+    branches: [main]
+
+env:
+  APPLE_SIGNING_IDENTITY: "Developer ID Application: Yarn Spinner Pty. Ltd. (2N6Z765MVW)"
+  APPLE_ID: "jon@yarnspinner.dev"
+  APPLE_TEAM_ID: "2N6Z765MVW"
+  VERSION_NUMBER_MAJOR: 3
+  VERSION_NUMBER_MINOR: 3
+  INCLUDE_SAMPLES: false
+
+jobs:
+  build-linux-x64:
+    # if: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        name: Checkout Yarn Spinner
+        with:
+          repository: "YarnSpinnerTool/YarnSpinner"
+          ref: "main"
+          path: YarnSpinner
+
+      - uses: actions/checkout@v7
+        name: Checkout YarnSpinner-Godot-GDScript
+        with:
+          repository: "YarnSpinnerTool/YarnSpinner-Godot-GDScript"
+          ref: "main"
+          path: YarnSpinner-Godot-GDScript
+
+      # Set up .NET
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      # Build the native compiler
+      - name: Build
+        working-directory: ./YarnSpinner-Godot-GDScript/native
+        run: |
+          ./build.sh linux
+      - uses: actions/upload-artifact@v4
+        name: Upload artifact
+        with:
+          path: ./YarnSpinner-Godot-GDScript/addons/yarn_spinner/native/bin/ysc-native-linux-x64
+          retention-days: 1
+          name: ysc-native-linux-x64
+
+      - name: Notify Discord for Failure
+        uses: tsickert/discord-webhook@v7.0.0
+        if: failure()
+        with:
+          webhook-url: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          embed-title: "Godot (GDScript) Build (Linux) Failed"
+          embed-color: 0xE32400
+          embed-description: |
+            Run ${{ github.run_id }} attempt ${{ github.run_attempt }} failed
+
+            [${{ github.sha }}](<${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})>)
+          embed-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+
+  build-windows-x64:
+    runs-on: windows-latest
+    # if: false
+    steps:
+      - uses: actions/checkout@v7
+        name: Checkout Yarn Spinner
+        with:
+          repository: "YarnSpinnerTool/YarnSpinner"
+          ref: "main"
+          path: YarnSpinner
+
+      - uses: actions/checkout@v7
+        name: Checkout YarnSpinner-Godot-GDScript
+        with:
+          repository: "YarnSpinnerTool/YarnSpinner-Godot-GDScript"
+          ref: "main"
+          path: YarnSpinner-Godot-GDScript
+
+      # Set up .NET
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      # Build the native compiler
+      - name: Build
+        shell: bash
+        working-directory: ./YarnSpinner-Godot-GDScript/native
+        run: |
+          ./build.sh windows
+      - uses: actions/upload-artifact@v4
+        name: Upload artifact
+        with:
+          path: ./YarnSpinner-Godot-GDScript/addons/yarn_spinner/native/bin/ysc-native-windows-x64.exe
+          retention-days: 1
+          name: ysc-native-windows-x64
+      - name: Notify Discord for Failure
+        uses: tsickert/discord-webhook@v7.0.0
+        if: failure()
+        with:
+          webhook-url: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          embed-title: "Godot (GDScript) Build (Windows) Failed"
+          embed-color: 0xE32400
+          embed-description: |
+            Run ${{ github.run_id }} attempt ${{ github.run_attempt }} failed
+
+            [${{ github.sha }}](<${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})>)
+          embed-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+
+  build-macos-universal:
+    # if: false
+    runs-on: macos-latest
+    steps:
+      - name:
+        uses: apple-actions/import-codesign-certs@v7
+        with:
+          p12-file-base64: ${{ secrets.APPLE_CERTIFICATES_FILE_BASE64 }}
+          p12-password: ${{ secrets.APPLE_CERTIFICATES_PASSWORD }}
+
+      - uses: actions/checkout@v7
+        name: Checkout Yarn Spinner
+        with:
+          repository: "YarnSpinnerTool/YarnSpinner"
+          ref: "main"
+          path: YarnSpinner
+
+      - uses: actions/checkout@v7
+        name: Checkout Project
+        with:
+          repository: "YarnSpinnerTool/YarnSpinner-Godot-GDScript"
+          ref: "main"
+          path: YarnSpinner-Godot-GDScript
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build
+        working-directory: ./YarnSpinner-Godot-GDScript/native
+        run: |
+          ./build.sh macos
+
+      - name: Sign Binary
+        working-directory: ./YarnSpinner-Godot-GDScript/addons/yarn_spinner/native/bin
+        run: |
+          codesign --deep --force --verify --verbose \
+            --sign "${{ env.APPLE_SIGNING_IDENTITY }}" \
+            --options runtime ./ysc-native-macos-universal
+
+      - name: Create Zip Archive for Notarization
+        working-directory: ./YarnSpinner-Godot-GDScript/addons/yarn_spinner/native/bin
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent ./ ./ysc-native-macos-universal.zip
+
+      - name: Submit for Notarization
+        working-directory: ./YarnSpinner-Godot-GDScript/addons/yarn_spinner/native/bin
+        run: |
+          xcrun notarytool submit ./ysc-native-macos-universal.zip \
+            --apple-id "${{ env.APPLE_ID }}" \
+            --password "${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}" \
+            --team-id "${{ env.APPLE_TEAM_ID }}" \
+            --wait
+
+      - uses: actions/upload-artifact@v4
+        name: Upload artifact
+        with:
+          name: ysc-native-macos-universal
+          retention-days: 1
+          path: ./YarnSpinner-Godot-GDScript/addons/yarn_spinner/native/bin/ysc-native-macos-universal
+
+      - name: Notify Discord for Failure
+        uses: tsickert/discord-webhook@v7.0.0
+        if: failure()
+        with:
+          webhook-url: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          embed-title: "Godot (GDScript) Build (macOS) Failed"
+          embed-color: 0xE32400
+          embed-description: |
+            Run ${{ github.run_id }} attempt ${{ github.run_attempt }} failed
+
+            [${{ github.sha }}](<${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }})>)
+          embed-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+
+  package:
+    needs: [build-linux-x64, build-windows-x64, build-macos-universal]
+    strategy:
+      matrix:
+        target: [linux-x64, windows-x64, macos-universal]
+    env:
+      target: ${{matrix.target}}
+
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        name: Checkout YarnSpinner-Godot-GDScript
+        with:
+          repository: "YarnSpinnerTool/YarnSpinner-Godot-GDScript"
+          ref: "main"
+          fetch-depth: 0
+          path: YarnSpinner-Godot-GDScript
+
+      - uses: actions/checkout@v7
+        if: ${{ env.INCLUDE_SAMPLES }}
+        name: Checkout YarnSpinner-Godot-Samples
+        with:
+          repository: "YarnSpinnerTool/YarnSpinner-Godot-Samples"
+          ref: "main"
+          fetch-depth: 0
+          path: YarnSpinner-Godot-Samples
+
+      - name: Calculate version number
+        working-directory: ./YarnSpinner-Godot-GDScript
+        id: version
+        run: |
+          COMMIT_COUNT=$(git rev-list --count HEAD)
+          VERSION="v${{env.VERSION_NUMBER_MAJOR}}.${{env.VERSION_NUMBER_MINOR}}.$COMMIT_COUNT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "output_file_name=yarnspinner_godot_gdscript_${VERSION}_${{env.target}}.zip" >> "$GITHUB_OUTPUT"
+          echo "output_artifact_name=yarnspinner_godot_gdscript_${VERSION}_${{env.target}}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v8
+        name: Download Built Compiler (${{ env.target }})
+        with:
+          name: ysc-native-${{env.target}}
+          path: YarnSpinner-Godot-GDScript/addons/yarn_spinner/native/bin
+
+      - name: Copy samples
+        if: ${{ env.INCLUDE_SAMPLES }}
+        run: |
+          cp -rv ./YarnSpinner-Godot-Samples/YarnSpinner-Godot-GDScript-Samples/samples ./YarnSpinner-Godot-GDScript/
+
+      - name: Ensure all native compilers are executable
+        working-directory: ./YarnSpinner-Godot-GDScript
+        run: chmod +x ./addons/yarn_spinner/native/bin/*
+
+      - name: Package addon
+        working-directory: ./YarnSpinner-Godot-GDScript
+        run: zip -r ${{ steps.version.outputs.output_file_name }}  addons ${{ case(env.INCLUDE_SAMPLES, 'samples', '') }} *.md
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: ./YarnSpinner-Godot-GDScript/${{ steps.version.outputs.output_file_name }}
+          retention-days: 1
